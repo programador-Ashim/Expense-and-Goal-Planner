@@ -16,6 +16,11 @@ def money(x):
     return f"${x:,.2f}"
 
 
+def md(x):
+    """Same as money() but safe inside st.write / st.markdown (escapes the $ sign)."""
+    return f"\\${x:,.2f}"
+
+
 # ---------------- Sidebar: goal & settings ----------------
 st.sidebar.header("🎯 Your goal")
 PRESETS = {"$10,000": 10_000.0, "$100,000": 100_000.0,
@@ -115,7 +120,7 @@ if to_save == 0:
     st.success("Goal already reached with your starting savings.")
 elif net > 0:
     m = to_save / net
-    st.info(f"At your current pace (saving about {money(net)}/month) you would reach this goal "
+    st.info(f"At your current pace (saving about {md(net)}/month) you would reach this goal "
             f"in about {m:.1f} months ({m / 12:.1f} years).")
 else:
     st.info("At your current pace you would not save anything: forecast expenses are at or "
@@ -128,9 +133,9 @@ c.metric("Needed per year", money(need_year))
 
 st.divider()
 st.subheader("📊 Expense forecast")
-st.write(f"Expenses are **{trend}** (about {money(slope)} per month). "
-         f"Forecast average for the next 3 months: **{money(exp_forecast)}/month** "
-         f"(about {money(exp_forecast * 12 / 52)}/week).")
+st.write(f"Expenses are **{trend}** (about {md(slope)} per month). "
+         f"Forecast average for the next 3 months: **{md(exp_forecast)}/month** "
+         f"(about {md(exp_forecast * 12 / 52)}/week).")
 
 n = len(complete)
 future = [str(complete.index[-1] + k) for k in range(1, 4)]
@@ -179,6 +184,54 @@ if st.button("Get AI advice (gpt-oss)"):
                          "coach for a student. Explain the numbers briefly and give 3 practical tips."},
                         {"role": "user", "content": summary},
                     ])
-            st.markdown(r.choices[0].message.content)
+            st.markdown(r.choices[0].message.content.replace("$", "\\$"))
         except Exception as e:
             st.error(f"AI request failed: {e}")
+
+
+# ---------------- Chat with your finances ----------------
+from chat_tools import FinanceTools, chat_turn
+
+st.divider()
+st.subheader("💬 Chat with your finances")
+st.caption('Try: "How much did I spend on food in October?", "What if I cut Other by 30%?", '
+           '"How much do I need to earn per week for my goal?"')
+
+share_desc = st.sidebar.checkbox("Let chat see transaction descriptions", value=False,
+                                 help="Off: the AI only gets totals. On: it can also see up to 15 "
+                                      "matching transactions (date, amount, reason) when you search.")
+
+finance_tools = FinanceTools(
+    data=data, complete_months=list(complete.index), avg_income=avg_inc,
+    exp_forecast=exp_forecast, slope=slope, goal=goal, starting=starting,
+    goal_date=goal_date, share_descriptions=share_desc)
+
+if "chat" not in st.session_state:
+    st.session_state.chat = []
+
+for m in st.session_state.chat:
+    with st.chat_message(m["role"]):
+        st.markdown(m["content"].replace("$", "\\$"))
+
+if st.session_state.chat and st.button("Clear chat"):
+    st.session_state.chat = []
+    st.rerun()
+
+question = st.chat_input("Ask about your spending, goal, or a what-if...")
+if question:
+    if not api_key:
+        st.warning("Add your API key in the sidebar first.")
+    else:
+        with st.chat_message("user"):
+            st.markdown(question.replace("$", "\\$"))
+        try:
+            from openai import OpenAI
+            client = OpenAI(api_key=api_key, base_url=base_url)
+            history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.chat]
+            with st.spinner("Calculating..."):
+                answer, used = chat_turn(client, model, history, question, finance_tools)
+            st.session_state.chat += [{"role": "user", "content": question},
+                                      {"role": "assistant", "content": answer, "tools": used}]
+            st.rerun()
+        except Exception as e:
+            st.error(f"Chat failed: {e}")
